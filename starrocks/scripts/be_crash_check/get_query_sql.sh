@@ -149,6 +149,9 @@ SQL="SELECT stmt FROM starrocks_audit_db__.starrocks_audit_tbl__
      $SQL_USER_FILTER 
      LIMIT 1;"
 
+log_info "即将执行的审计表查询 SQL:"
+printf '%s\n' "$SQL"
+
 DB_RESULT=$(mysql -h"$SR_HOST" -P"$SR_PORT" -u"$SR_USER" ${SR_PASSWORD:+-p"$SR_PASSWORD"} -N -e "$SQL" 2>/dev/null || true)
 
 if [[ -n "$DB_RESULT" ]]; then
