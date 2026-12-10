@@ -182,6 +182,56 @@ class ReportTests(unittest.TestCase):
                             self.assertTrue(files[0].read_bytes().startswith(b'\xef\xbb\xbf'))
                 fake.close.assert_called_once()
 
+    def test_password_prompt_and_explicit_values(self):
+        from argparse import Namespace
+        parser = MagicMock()
+        with patch.object(report.getpass, 'getpass', return_value='test-only-secret') as prompt:
+            self.assertEqual(report.resolve_password(Namespace(password=None, password_env=None), parser), 'test-only-secret')
+            prompt.assert_called_once()
+        for value in ('', 'explicit-test-value'):
+            with patch.object(report.getpass, 'getpass') as prompt:
+                self.assertEqual(report.resolve_password(Namespace(password=value, password_env=None), parser), value)
+                prompt.assert_not_called()
+
+    def test_password_from_environment_missing_and_empty(self):
+        from argparse import ArgumentParser, Namespace
+        args = Namespace(password=None, password_env='TEST_SR_PASSWORD')
+        with patch.dict(report.os.environ, {'TEST_SR_PASSWORD': 'test-only-secret'}, clear=True):
+            self.assertEqual(report.resolve_password(args, ArgumentParser()), 'test-only-secret')
+        with patch.dict(report.os.environ, {'TEST_SR_PASSWORD': ''}, clear=True):
+            self.assertEqual(report.resolve_password(args, ArgumentParser()), '')
+        with patch.dict(report.os.environ, {}, clear=True):
+            with self.assertRaises(SystemExit):
+                report.resolve_password(args, ArgumentParser())
+
+    def test_prompt_fallback_is_disabled(self):
+        from argparse import ArgumentParser, Namespace
+        def insecure_prompt(*args):
+            report.warnings.warn('terminal cannot disable echo', report.getpass.GetPassWarning)
+            self.fail('Must stop before reading visible input')
+        with patch.object(report.getpass, 'getpass', side_effect=insecure_prompt):
+            with self.assertRaises(SystemExit):
+                report.resolve_password(Namespace(password=None, password_env=None), ArgumentParser())
+
+    def test_cli_password_paths_and_cancellation(self):
+        base = ['--host', 'fe', '--port', '9030', '--user', 'root']
+        for options in ([], ['-p'], ['--password'], ['--password-env', 'TEST_SR_PASSWORD']):
+            with tempfile.TemporaryDirectory() as directory:
+                fake = FakeDb()
+                with patch.object(report, 'DbHandler', return_value=fake) as handler, \
+                     patch.object(report.getpass, 'getpass', return_value='test-only-secret'), \
+                     patch.dict(report.os.environ, {'TEST_SR_PASSWORD': 'test-only-secret'}):
+                    self.assertEqual(report.main(base + options + ['--output-dir', directory]), 0)
+                    self.assertEqual(handler.call_args.kwargs['passwd'], 'test-only-secret')
+        with patch.object(report.getpass, 'getpass', side_effect=KeyboardInterrupt), \
+             patch.object(report, 'BaseCheck') as checker:
+            self.assertEqual(report.main(base), 130)
+            checker.assert_not_called()
+        with patch.object(report, 'BaseCheck') as checker:
+            with self.assertRaises(SystemExit):
+                report.main(base + ['--password', 'dummy', '--password-env', 'TEST_SR_PASSWORD'])
+            checker.assert_not_called()
+
     def test_invalid_options_before_connection(self):
         base = ['--host', 'fe', '--port', '9030', '--user', 'root', '--password', '']
         for args in (['--databases', ' , '], ['--read-timeout', '0'], ['--module', 'replicas']):

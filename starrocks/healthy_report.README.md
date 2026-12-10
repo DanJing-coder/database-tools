@@ -10,12 +10,12 @@
 python3 -m pip install pymysql
 python3 starrocks/healthy_report.py \
   --host 192.0.2.10 --port 9030 \
-  --user root --password 'your_password' \
+  --user root \
   --databases db1,db2 \
   --format csv --output-dir ./reports
 ```
 
-无密码时传 `--password ''`。默认 CSV 仅依赖 PyMySQL 和 Python 标准库；table 格式另需 `prettytable`，yaml 格式另需 `pyyaml`。本目录历史 `requirements.txt` 并非该精简脚本的最小依赖列表。
+运行后会提示输入密码，输入不回显；无密码时直接按回车，也可显式传 `--password ''`。默认 CSV 仅依赖 PyMySQL 和 Python 标准库；table 格式另需 `prettytable`，yaml 格式另需 `pyyaml`。本目录历史 `requirements.txt` 并非该精简脚本的最小依赖列表。
 
 ## 输出字段与口径
 
@@ -60,7 +60,8 @@ CSV 使用 UTF-8 BOM 编码，便于 Excel 识别中文。库表名中的逗号�
 | `--host` | 必填 | FE 地址 |
 | `--port` | 必填 | FE 查询端口，通常为 9030 |
 | `--user` | 必填 | 登录账号 |
-| `--password` | 必填 | 密码，允许空字符串 |
+| `-p` / `--password [PASSWORD]` | 隐藏交互输入 | 不传参数或不带值时隐藏输入；显式值保留兼容性 |
+| `--password-env NAME` | 不启用 | 从指定环境变量读取密码，与 `--password` 互斥 |
 | `--databases` | 全部可见用户库 | 逗号分隔，去除空格并去重；两种部署模式均适用 |
 | `--format` | `csv` | `csv`、`table`、`json`、`yaml` |
 | `--output-dir` | `./reports` | 报告目录，自动创建 |
@@ -97,3 +98,23 @@ CSV 使用 UTF-8 BOM 编码，便于 Excel 识别中文。库表名中的逗号�
 ```bash
 python3 -B -m unittest discover -s starrocks/tests -v
 ```
+
+## 更安全地输入密码
+
+推荐直接运行上面的命令，不传 `--password`。脚本使用 `getpass` 隐藏输入，不将密码放在命令行参数或报告中。`-p` 或 `--password` 不带值时同样进入隐藏输入；按 Ctrl+C 取消，退出码为 130。
+
+自动化任务可使用 `--password-env SR_PASSWORD`，由任务运行环境或凭据管理系统注入变量。也可在交互式 Bash 中安全地临时输入并导出：
+
+```bash
+read -r -s -p 'StarRocks password: ' SR_PASSWORD
+printf '\n'
+export SR_PASSWORD
+python3 starrocks/healthy_report.py \
+  --host 192.0.2.10 --port 9030 --user root \
+  --password-env SR_PASSWORD --databases db1 --format csv
+unset SR_PASSWORD
+```
+
+变量未设置时会报错并停止，不自动回退为交互输入；已设置为空字符串表示无密码。环境变量避免密码出现在进程命令行中，但仍可能被具有相应权限的进程或管理员读取，不是加密存储。
+
+无可用安全终端时，脚本拒绝回退为可见密码输入，提示使用环境变量。旧的 `--password 'value'` 仍支持，但密码可能被进程参数和 shell 历史记录保存，不推荐使用。`--debug` 仅输出采集 SQL，不打印连接密码。

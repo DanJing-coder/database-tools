@@ -2,6 +2,7 @@
 """Read-only StarRocks metadata reports; see healthy_report.README.md."""
 import argparse
 import csv
+import getpass
 from datetime import datetime
 from decimal import Decimal
 import io
@@ -11,6 +12,7 @@ import os
 import re
 import statistics
 import sys
+import warnings
 
 import pymysql
 
@@ -234,12 +236,33 @@ def positive_int(value):
     return number
 
 
+def resolve_password(args, parser):
+    """Read credentials without falling back to an echoing input prompt."""
+    if args.password_env is not None:
+        if args.password_env not in os.environ:
+            parser.error('Password environment variable is not set')
+        return os.environ[args.password_env]
+    if args.password is not None:
+        return args.password
+    try:
+        with warnings.catch_warnings():
+            # getpass otherwise falls back to visible stdin on unsupported terminals.
+            warnings.simplefilter('error', getpass.GetPassWarning)
+            return getpass.getpass('StarRocks password: ')
+    except (getpass.GetPassWarning, EOFError, OSError):
+        parser.error('Cannot securely prompt for password; use --password-env NAME for non-interactive runs')
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description='StarRocks table size and tablet distribution report')
     parser.add_argument('--host', required=True)
     parser.add_argument('--port', type=positive_int, required=True)
     parser.add_argument('--user', required=True)
-    parser.add_argument('--password', required=True)
+    credentials = parser.add_mutually_exclusive_group()
+    credentials.add_argument('-p', '--password', nargs='?', metavar='PASSWORD',
+                             help='Omit value to prompt securely; explicit values are visible in process arguments')
+    credentials.add_argument('--password-env', metavar='NAME',
+                             help='Read password from the named environment variable')
     parser.add_argument('--debug', action='store_true')
     parser.add_argument('--format', choices=['table', 'json', 'yaml', 'csv'], default='csv')
     parser.add_argument('--output-dir', default='./reports')
@@ -255,7 +278,12 @@ def main(argv=None):
         databases = list(dict.fromkeys(name.strip() for name in args.databases.split(',') if name.strip()))
         if not databases:
             parser.error('--databases must contain at least one database')
-    checker = BaseCheck(host=args.host, port=args.port, user=args.user, passwd=args.password,
+    try:
+        password = resolve_password(args, parser)
+    except KeyboardInterrupt:
+        print('Password entry cancelled', file=sys.stderr)
+        return 130
+    checker = BaseCheck(host=args.host, port=args.port, user=args.user, passwd=password,
                         connect_timeout=args.connect_timeout, read_timeout=args.read_timeout,
                         write_timeout=args.write_timeout)
     try:
