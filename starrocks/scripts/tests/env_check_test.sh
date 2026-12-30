@@ -100,6 +100,12 @@ ssh() {
     if [[ $* == *'@down '* ]]; then return 255; fi
     echo '__SR_READY__'
     if [[ $* == *'@bad '* ]]; then issue demo 0 1 low; fi
+    if [[ $* == *'@colors '* ]]; then
+        info 'CPU'
+        advise THP always madvise test
+        advise 'nofile 持久化' 1024 655350 test
+        gap dmesg
+    fi
     if [[ $* != *'@cut '* ]]; then echo '__SR_DONE__'; fi
 }
 check_status() {
@@ -117,6 +123,22 @@ grep -q '完成节点 2/2' "$work/out"
 check_status 1 -l bad
 check_status 2 -l 'down,cut,bad'
 grep -q '连接或执行失败（2 项）' "$work/out"
+# 管道默认输出纯文本。着色不改变原始字段、统计或退出码。
+check_status 2 -l 'colors,bad,down'
+if grep -q $'\033' "$work/out"; then exit 1; fi
+cp "$work/out" "$work/plain"
+check_status 2 --color always -l 'colors,bad,down'
+for pair in '1;36:===== 巡检汇总' '32:[通过]' '39:[仅记录]' '31:[不符合]' \
+            '33:[建议优化] THP' '34:[建议优化] nofile 持久化' '35:[未采集]' \
+            '1;31:[失败]' '31:不符合要求（1 项）' '34:  colors | nofile 持久化' \
+            '33:建议优化（2 项）' '35:未采集（1 项）' '1;31:连接或执行失败（1 项）'; do
+    grep -Fq $'\033['"${pair%%:*}m${pair#*:}" "$work/out"
+done
+sed $'s/\033\\[[0-9;]*m//g' "$work/out" | cmp - "$work/plain"
+check_status 2 --color=always --no-color -l 'colors,bad,down'
+cmp "$work/plain" "$work/out"
+check_status 2 --color unknown -l db01
+grep -q 'auto、always、never' "$work/out"
 check_status 2 -l 'ok,invalid!'
 check_status 2 -o typo
 check_status 2 --init-deploy --nodes db01

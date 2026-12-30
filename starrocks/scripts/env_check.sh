@@ -16,8 +16,12 @@ usage() {
   --ssh-port PORT    默认使用 SSH 配置
   --identity FILE    SSH 私钥路径
   --min-jdk N        指定 FE 最低 JDK 主版本，缺省仅记录实际运行版本
+  --color MODE       auto（默认，终端彩色）、always（含管道）、never（纯文本）
+  --no-color         等同 --color never。auto 模式遵循 NO_COLOR 和 TERM=dumb
   --help             显示帮助
 
+颜色：通过绿色，不符合红色，建议黄色，持久化建议蓝色，未采集紫色，失败粗红色。
+使用 tee 时如需保留颜色，可加 --color always，日志也会包含 ANSI 控制码。
 默认仅检查。自动模式通过 mysql 查询 FE、BE、CN。两种模式均检查运行中进程。
 CPU 指令集只记录。持久化检查核对配置文件，不推断重启后的最终加载顺序。
 退出码 0 正常或仅有建议，1 有不符合项，2 参数错误、采集不完整或操作失败。
@@ -668,14 +672,14 @@ discover() {
 cluster_variables() {
     local data key val
     if data=$(sql 'SELECT current_version()') && [[ $data == *$'\n'* ]]; then
-        info "StarRocks 版本 ${data#*$'\n'}"
+        report 集群 "[仅记录] StarRocks 版本 ${data#*$'\n'}"
     else report 集群 '[未采集] 未取得 StarRocks 版本'; fi
     if data=$(sql "SHOW VARIABLES WHERE Variable_name IN ('enable_pipeline_engine','pipeline_dop','parallel_fragment_exec_instance_num','enable_profile','is_report_success')") &&
             [[ $data == *$'\n'* ]]; then
         while IFS=$'\t' read -r key val; do
             case $key in
                 enable_pipeline_engine|pipeline_dop|parallel_fragment_exec_instance_num|enable_profile|is_report_success)
-                    info "$key=$val" ;;
+                    report 集群 "[仅记录] $key=$val" ;;
             esac
         done <<< "$data"
     else report 集群 '[未采集] 查询集群变量失败或无匹配项'; fi
@@ -709,26 +713,51 @@ init_deploy_env() {
     for host in "${nodes[@]}"; do
         printf '%s\n' "$pub" | init_ssh "$host" "runuser -u $new_user -- bash -c 'set -e; umask 077; cd ~; mkdir -p .ssh; chmod 700 .ssh; touch .ssh/authorized_keys; chmod 600 .ssh/authorized_keys; read -r key; grep -Fqx -- \"\$key\" .ssh/authorized_keys || echo \"\$key\" >> .ssh/authorized_keys'" || return 2
         init_ssh "$origin" "runuser -u $new_user -- ssh -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new $new_user@$host true" </dev/null || return 2
-        pass "SSH 免密 $origin → $host"
+        report "$host" "[通过] SSH 免密 $origin → $host"
     done
 }
 
+# 仅在发起端输出时加颜色，SSH 协议、统计和汇总数组始终使用原始文本。
+print_result() {
+    local kind=$1 line=$2 style=''
+    if [[ ${use_color:-0} == 1 ]]; then
+        case $kind in
+            标题) style='1;36' ;;
+            通过) style=32 ;;
+            不符合要求) style=31 ;;
+            建议优化)
+                if [[ $line == *持久化* ]]; then style=34; else style=33; fi ;;
+            未采集) style=35 ;;
+            连接或执行失败) style='1;31' ;;
+            仅记录) style=39 ;;
+            跳过) style=90 ;;
+        esac
+    fi
+    if [[ -n $style ]]; then
+        printf '\033[%sm%s\033[0m\n' "$style" "$line"
+    else
+        printf '%s\n' "$line"
+    fi
+}
+
 report() {
-    local label=$1 line=$2 entry="$1 | ${2#* }"
-    printf '%s\n' "$line"
+    local line=$2 entry="$1 | ${2#* }" kind=''
     case $line in
-        '[通过] '*) ((passed+=1)) ;;
-        '[建议优化] '*) suggestions+=("$entry") ;;
-        '[不符合] '*) failures+=("$entry") ;;
-        '[未采集] '*) gaps+=("$entry") ;;
-        '[失败] '*) errors+=("$entry") ;;
+        '[通过] '*) kind=通过; ((passed+=1)) ;;
+        '[建议优化] '*) kind=建议优化; suggestions+=("$entry") ;;
+        '[不符合] '*) kind=不符合要求; failures+=("$entry") ;;
+        '[未采集] '*) kind=未采集; gaps+=("$entry") ;;
+        '[失败] '*) kind=连接或执行失败; errors+=("$entry") ;;
+        '[仅记录] '*) kind=仅记录 ;;
+        '[跳过] '*) kind=跳过 ;;
     esac
-    return 0
+    print_result "$kind" "$line"
 }
 
 inspect_target() {
     local host=$1 expected=$2 line rc=2 ready=0 done_flag=0
-    printf '\n===== %s@%s  角色 %s =====\n' "$ssh_user" "$host" "${expected:-按进程识别}"
+    printf '\n'
+    print_result 标题 "===== $ssh_user@$host  角色 ${expected:-按进程识别} ====="
     while IFS= read -r line; do
         case $line in
             __SR_READY__) ready=1; report "$host" '[通过] SSH 免密连接' ;;
@@ -754,14 +783,21 @@ inspect_target() {
 }
 
 summary_group() {
-    local title=$1
+    local title=$1 entry
     shift
-    printf '\n%s（%d 项）\n' "$title" "$#"
-    if (($#)); then printf '  %s\n' "$@"; fi
+    printf '\n'
+    if (($#)); then
+        print_result "$title" "$title（$# 项）"
+        for entry in "$@"; do print_result "$title" "  $entry"; done
+    else
+        print_result 跳过 "$title（0 项）"
+    fi
 }
 
 summary() {
-    printf '\n===== 巡检汇总 =====\n完成节点 %d/%d  通过 %d 项\n' "$completed" "${#nodes[@]}" "$passed"
+    printf '\n'
+    print_result 标题 '===== 巡检汇总 ====='
+    printf '完成节点 %d/%d  通过 %d 项\n' "$completed" "${#nodes[@]}" "$passed"
     summary_group 不符合要求 "${failures[@]}"
     summary_group 建议优化 "${suggestions[@]}"
     summary_group 未采集 "${gaps[@]}"
@@ -776,6 +812,7 @@ main() {
     local init=0 init_nodes='' new_user=starrocks new_password='' origin='' ask=0
     local ssh_user ssh_port='' identity='' min_jdk='' worker source_offset option value i
     local completed=0 passed=0
+    local color_mode=auto use_color=0
     local -a nodes=() roles=() errors=() gaps=() failures=() suggestions=()
     local -a ssh_opts=(-T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ForwardAgent=no
         -o ClearAllForwardings=yes -o ConnectTimeout=8 -o ServerAliveInterval=10 -o ServerAliveCountMax=2)
@@ -783,6 +820,8 @@ main() {
     while (($#)); do
         case $1 in
             --help) usage; return 0 ;;
+            --no-color) color_mode=never; shift; continue ;;
+            --color=*) color_mode=${1#*=}; shift; continue ;;
             --ask-password) ask=1; shift; continue ;;
             --init-deploy) init=1; shift; continue ;;
             -[hPupol]?*) option=${1:0:2}; value=${1:2}; shift ;;
@@ -800,6 +839,7 @@ main() {
             --ssh-port) ssh_port=$value ;;
             --identity) identity=$value ;;
             --min-jdk) min_jdk=$value ;;
+            --color) color_mode=$value ;;
             --nodes) init_nodes=$value ;;
             --new-user) new_user=$value ;;
             --new-user-password) new_password=$value ;;
@@ -807,6 +847,12 @@ main() {
             *) echo "无效参数 $option，请查看 --help" >&2; return 2 ;;
         esac
     done
+    case $color_mode in
+        auto) if [[ -t 1 && -z ${NO_COLOR:-} && ${TERM:-} != dumb ]]; then use_color=1; fi ;;
+        always) use_color=1 ;;
+        never) use_color=0 ;;
+        *) echo '--color 仅支持 auto、always、never' >&2; return 2 ;;
+    esac
     if [[ $mode != check && $mode != update ]] || ! valid_host "$fe" || ! valid_port "$port" ||
        [[ ! $ssh_user =~ ^[[:alnum:]_][[:alnum:]_.-]*$ ||
           ( -n $min_jdk && ! $min_jdk =~ ^[1-9][0-9]{0,2}$ ) ]]; then
